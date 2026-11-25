@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Adaptive LLM Routing & Cost Optimization</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet">
+</head>
+
+<body>
+  <div class="app-layout">
+    <!-- Header -->
+    <header class="header">
+      <div class="header-left">
+        <div class="logo-badge">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 3 21 3 21 8"></polyline>
+            <line x1="4" y1="20" x2="21" y2="3"></line>
+            <polyline points="21 16 21 21 16 21"></polyline>
+            <line x1="15" y1="15" x2="21" y2="21"></line>
+            <line x1="4" y1="4" x2="9" y2="9"></line>
+          </svg>
+        </div>
+        <div>
+          <h1 class="app-title">Adaptive LLM Routing & Cost Optimization</h1>
+          <p class="app-subtitle">Intelligent Prompt Classification, Tiered Routing & Cost Reduction Engine</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <div class="status-indicator-group">
+          <!-- Authenticated User Profile Pill -->
+          <span class="status-pill user-profile-pill" id="user-profile-pill" style="display: none;" title="Authenticated User">
+            <span class="user-avatar-dot"></span>
+            <span id="user-display-name">User</span>
+          </span>
+          <button class="secondary-btn logout-btn" id="logout-btn" style="display: none; padding: 4px 10px; font-size: 0.75rem;" title="Sign out of account">
+            Sign Out
+          </button>
+          <span class="status-pill" id="conv-pill" title="Current session ID">
+            Thread: <span id="conv-id-short">new</span>
+          </span>
+          <button class="secondary-btn" id="new-chat-btn" style="padding: 4px 10px; font-size: 0.75rem;" title="Start fresh conversation session">
+            + New Chat
+          </button>
+          <span class="status-pill" id="ollama-status">
+            <span class="status-dot status-offline"></span> Ollama: Checking...
+          </span>
+          <span class="status-pill" id="groq-status">
+            <span class="status-dot status-offline"></span> Groq API: Checking...
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="main-content">
+      <!-- Left Column: Input & Live Routing Visualization -->
+      <section class="left-pane">
+        <!-- Prompt Box Card -->
+        <div class="card prompt-card">
+          <div class="card-header">
+            <span class="card-title">User Prompt</span>
+            <span class="card-hint">Test prompt complexity routing</span>
+          </div>
+
+          <!-- Quick presets -->
+          <div class="preset-group">
+            <span class="preset-label">Quick Test Presets:</span>
+            <button class="preset-btn preset-low" data-tier="low" data-prompt="What is a Python variable?">
+              <span class="badge-dot dot-low"></span> LOW (Factual)
+            </button>
+            <button class="preset-btn preset-medium" data-tier="medium"
+              data-prompt="Write a Python function to find duplicate elements in a list and explain its time complexity.">
+              <span class="badge-dot dot-medium"></span> MEDIUM (Coding)
+            </button>
+            <button class="preset-btn preset-high" data-tier="high"
+              data-prompt="Design a scalable distributed task scheduling system with fault tolerance, load balancing, and failure recovery.">
+              <span class="badge-dot dot-high"></span> HIGH (Architecture)
+            </button>
+          </div>
+
+          <form id="chat-form" onsubmit="return false;">
+            <div class="input-wrapper">
+              <textarea id="prompt-input"
+                placeholder="Enter a prompt to analyze its reasoning requirements, classify complexity, and route to the optimal model..."
+                rows="4" required></textarea>
+            </div>
+            <div class="form-actions">
+              <span class="char-count" id="char-count">0 characters</span>
+              <button type="submit" id="submit-btn" class="primary-btn">
+                <span class="btn-text">Route & Generate</span>
+                <span class="spinner" id="btn-spinner"></span>
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Dynamic Routing Visualizer Card -->
+        <div class="card routing-card">
+          <div class="card-header">
+            <span class="card-title">Dynamic Routing Pipeline</span>
+            <span class="card-badge" id="pipeline-status-badge">Standby</span>
+          </div>
+
+          <div class="routing-visualizer">
+            <!-- Source Node -->
+            <div class="route-node source-node" id="node-prompt">
+              <div class="node-icon">📥</div>
+              <div class="node-label">User Prompt</div>
+              <div class="node-meta">Raw Input</div>
+            </div>
+
+            <div class="flow-arrow" id="flow-arrow-1">➔</div>
+
+            <!-- Classifier Node -->
+            <div class="route-node classifier-node" id="node-classifier">
+              <div class="node-icon">🧠</div>
+              <div class="node-label">Complexity Classifier</div>
+              <div class="node-meta">Groq gpt-oss-20b</div>
+              <div class="tier-tag" id="active-tier-tag">Awaiting</div>
+            </div>
+
+            <div class="flow-arrow" id="flow-arrow-2">➔</div>
+
+            <!-- Tier Routing Split -->
+            <div class="tiers-container">
+              <!-- Tier LOW -->
+              <div class="tier-card" id="tier-card-low">
+                <div class="tier-header">
+                  <span class="tier-badge badge-low">LOW</span>
+                  <span class="tier-provider provider-local">Local</span>
+                </div>
+                <div class="tier-model">Llama 3.2 1B</div>
+                <div class="tier-engine">Ollama Engine</div>
+                <div class="tier-cost-label">Inference: $0.00 / 1M</div>
+              </div>
+
+              <!-- Tier MEDIUM -->
+              <div class="tier-card" id="tier-card-medium">
+                <div class="tier-header">
+                  <span class="tier-badge badge-medium">MEDIUM</span>
+                  <span class="tier-provider provider-cloud">Cloud</span>
+                </div>
+                <div class="tier-model">GPT-OSS 20B</div>
+                <div class="tier-engine">Groq LPU</div>
+                <div class="tier-cost-label">$0.05 in / $0.20 out</div>
+              </div>
+
+              <!-- Tier HIGH -->
+              <div class="tier-card" id="tier-card-high">
+                <div class="tier-header">
+                  <span class="tier-badge badge-high">HIGH</span>
+                  <span class="tier-provider provider-cloud">Cloud</span>
+                </div>
+                <div class="tier-model">GPT-OSS 120B</div>
+                <div class="tier-engine">Groq LPU</div>
+                <div class="tier-cost-label">$0.59 in / $0.79 out</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Fallback Alert Box -->
+          <div class="fallback-banner" id="fallback-banner" style="display: none;">
+            <span class="fallback-icon">⚠️</span>
+            <span id="fallback-message"></span>
+          </div>
+        </div>
+
+        <!-- Classification Analysis Details -->
+        <div class="card" id="classification-details-card">
+          <div class="card-header">
+            <span class="card-title">Classification Decision Rationale</span>
+            <span class="confidence-badge" id="confidence-badge">Confidence: --</span>
+          </div>
+          <div class="classification-body">
+            <div class="reasoning-requirements-section">
+              <span class="meta-label">Reasoning Requirements Identified:</span>
+              <div class="tags-container" id="reasoning-tags">
+                <span class="empty-tag-hint">Awaiting prompt classification...</span>
+              </div>
+            </div>
+            <div class="explanation-section">
+              <span class="meta-label">Classifier Rationale:</span>
+              <p class="explanation-text" id="explanation-text">Submit a prompt to view detailed multi-dimensional
+                complexity analysis.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Results & Performance / Cost Analytics -->
+      <section class="right-pane">
+        <!-- Cost Optimization Impact Card -->
+        <div class="card cost-impact-card">
+          <div class="card-header">
+            <span class="card-title">Cost Optimization Impact</span>
+            <span class="savings-pill" id="savings-percent-pill">--% Savings</span>
+          </div>
+
+          <div class="cost-comparison-grid">
+            <!-- Adaptive Routing Cost -->
+            <div class="cost-metric-box active-route-box">
+              <div class="cost-metric-label">Adaptive Routing Cost</div>
+              <div class="cost-metric-value" id="adaptive-cost-val">$0.000000</div>
+              <div class="cost-metric-sub" id="adaptive-cost-sub">Includes classifier + routed model</div>
+            </div>
+
+            <!-- Always High Baseline Cost -->
+            <div class="cost-metric-box baseline-box">
+              <div class="cost-metric-label">Always-High Baseline Cost</div>
+              <div class="cost-metric-value" id="baseline-cost-val">$0.000000</div>
+              <div class="cost-metric-sub">GPT-OSS 120B for every prompt</div>
+            </div>
+
+            <!-- Absolute Savings -->
+            <div class="cost-metric-box savings-box">
+              <div class="cost-metric-label">Absolute Dollar Savings</div>
+              <div class="cost-metric-value savings-positive" id="savings-amount-val">$0.000000</div>
+              <div class="cost-metric-sub">Saved per inference cycle</div>
+            </div>
+          </div>
+
+          <!-- Savings Progress Meter -->
+          <div class="savings-meter-wrapper">
+            <div class="savings-meter-header">
+              <span>Cost Efficiency Ratio</span>
+              <span id="savings-meter-text">0% reduced</span>
+            </div>
+            <div class="savings-meter-track">
+              <div class="savings-meter-bar" id="savings-meter-bar" style="width: 0%;"></div>
+            </div>
+            <div class="cost-notes" id="cost-notes">Ollama API cost is $0.00. Hardware and electricity are amortized
+              locally.</div>
+          </div>
+        </div>
+
+        <!-- Latency & Token Metrics Grid -->
+        <div class="card metrics-card">
+          <div class="card-header">
+            <span class="card-title">Performance & Token Telemetry</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-icon">⏱️</div>
+              <div class="metric-data">
+                <div class="metric-value" id="classification-latency-val">-- s</div>
+                <div class="metric-label">Classifier Latency</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-icon">⚡</div>
+              <div class="metric-data">
+                <div class="metric-value" id="generation-latency-val">-- s</div>
+                <div class="metric-label">Generation Latency</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-icon">🏁</div>
+              <div class="metric-data">
+                <div class="metric-value" id="total-latency-val">-- s</div>
+                <div class="metric-label">Total Latency</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-icon">📥</div>
+              <div class="metric-data">
+                <div class="metric-value" id="input-tokens-val">--</div>
+                <div class="metric-label">Prompt Tokens</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-icon">📤</div>
+              <div class="metric-data">
+                <div class="metric-value" id="output-tokens-val">--</div>
+                <div class="metric-label">Completion Tokens</div>
+              </div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-icon">📊</div>
+              <div class="metric-data">
+                <div class="metric-value" id="total-tokens-val">--</div>
+                <div class="metric-label">Total Tokens</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Generated Response Box -->
+        <div class="card response-card">
+          <div class="card-header">
+            <div class="response-header-left">
+              <span class="card-title">Generated Response</span>
+              <span class="model-badge" id="active-model-badge">Awaiting Output</span>
+            </div>
+            <button class="secondary-btn" id="copy-btn" title="Copy response to clipboard">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span>Copy</span>
+            </button>
+          </div>
+          <div class="response-content" id="response-content">
+            <div class="placeholder-state">
+              <div class="placeholder-icon">💬</div>
+              <p>Type a prompt or choose a preset on the left, then click <strong>Route & Generate</strong>.</p>
+              <p class="placeholder-sub">The system will dynamically evaluate reasoning complexity, route to the right
+                model, and compute cost optimization savings.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- LangGraph Memory Optimization Card -->
+        <div class="card memory-card">
+          <div class="card-header">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span class="card-title">LangGraph Memory Optimization</span>
+              <span class="savings-pill" id="memory-savings-pill">0 Tokens Saved</span>
+            </div>
+            <span class="card-badge" id="summarizer-badge">Window Active</span>
+          </div>
+          <div class="cost-comparison-grid" style="margin-bottom:12px;">
+            <div class="cost-metric-box">
+              <div class="cost-metric-label">Full History Tokens</div>
+              <div class="cost-metric-value" id="raw-tokens-val">--</div>
+              <div class="cost-metric-sub">Without compression</div>
+            </div>
+            <div class="cost-metric-box">
+              <div class="cost-metric-label">Compressed Context</div>
+              <div class="cost-metric-value" id="opt-tokens-val">--</div>
+              <div class="cost-metric-sub">Summary + Recent window</div>
+            </div>
+            <div class="cost-metric-box">
+              <div class="cost-metric-label">Context Reduction</div>
+              <div class="cost-metric-value savings-positive" id="reduction-pct-val">0.0%</div>
+              <div class="cost-metric-sub">Saved from LLM context</div>
+            </div>
+          </div>
+          <div class="explanation-section" style="background:rgba(0,0,0,0.25); padding:12px; border-radius:8px; border:1px solid var(--border-color);">
+            <span class="meta-label">Consolidated Memory Summary (PostgreSQL):</span>
+            <div id="memory-summary-text" style="font-family:var(--font-mono); font-size:0.78rem; max-height:88px; overflow-y:auto; margin-top:6px; line-height:1.6; padding-right:4px;">No summary generated yet. Messages will be preserved and summarized when the conversation history reaches the configured threshold.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Authentication Overlay Modal -->
+  <div class="auth-overlay" id="auth-overlay" style="display: none;">
+    <div class="auth-modal">
+      <div class="auth-header">
+        <div class="logo-badge" style="margin: 0 auto 12px auto; width: 44px; height: 44px;">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 3 21 3 21 8"></polyline>
+            <line x1="4" y1="20" x2="21" y2="3"></line>
+            <polyline points="21 16 21 21 16 21"></polyline>
+            <line x1="15" y1="15" x2="21" y2="21"></line>
+            <line x1="4" y1="4" x2="9" y2="9"></line>
+          </svg>
+        </div>
+        <h2 class="auth-title">Adaptive LLM Router</h2>
+        <p class="auth-subtitle">Sign in to access your intelligent routing dashboard & personalized conversation memory</p>
+      </div>
+
+      <!-- Auth Tabs Switcher -->
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab-btn active" id="tab-login-btn">Sign In</button>
+        <button type="button" class="auth-tab-btn" id="tab-signup-btn">Create Account</button>
+      </div>
+
+      <!-- Alert Notification Banner -->
+      <div class="auth-alert" id="auth-alert" style="display: none;"></div>
+
+      <!-- 1. LOGIN FORM -->
+      <form id="login-form" class="auth-form" onsubmit="return false;">
+        <div class="auth-field-group">
+          <label class="auth-label" for="login-identifier">Email or Username</label>
+          <input type="text" id="login-identifier" class="auth-input" placeholder="e.g. alex or alex@example.com" required autocomplete="username" />
+        </div>
+
+        <div class="auth-field-group">
+          <label class="auth-label" for="login-password">Password</label>
+          <div class="password-wrapper">
+            <input type="password" id="login-password" class="auth-input" placeholder="Enter your password" required autocomplete="current-password" />
+            <button type="button" class="pwd-toggle-btn" id="login-pwd-toggle" title="Show / Hide Password">
+              <span class="pwd-icon">👁️</span>
+            </button>
+          </div>
+        </div>
+
+        <button type="submit" id="login-submit-btn" class="primary-btn auth-submit-btn">
+          <span class="btn-text">Sign In</span>
+          <span class="spinner" id="login-spinner" style="display: none;"></span>
+        </button>
+
+        <p class="auth-switch-prompt">
+          Don't have an account? <a href="#" id="switch-to-signup">Sign up</a>
+        </p>
+      </form>
+
+      <!-- 2. SIGNUP FORM -->
+      <form id="signup-form" class="auth-form" style="display: none;" onsubmit="return false;">
+        <div class="auth-field-group">
+          <label class="auth-label" for="signup-fullname">Full Name</label>
+          <input type="text" id="signup-fullname" class="auth-input" placeholder="e.g. Jordan Miller" required autocomplete="name" />
+        </div>
+
+        <div class="auth-field-row">
+          <div class="auth-field-group">
+            <label class="auth-label" for="signup-username">Username</label>
+            <input type="text" id="signup-username" class="auth-input" placeholder="e.g. jordan" required autocomplete="username" />
+          </div>
+          <div class="auth-field-group">
+            <label class="auth-label" for="signup-email">Email Address</label>
+            <input type="email" id="signup-email" class="auth-input" placeholder="jordan@example.com" required autocomplete="email" />
+          </div>
+        </div>
+
+        <div class="auth-field-group">
+          <label class="auth-label" for="signup-password">Password (min 6 characters)</label>
+          <div class="password-wrapper">
+            <input type="password" id="signup-password" class="auth-input" placeholder="Choose a secure password" minlength="6" required autocomplete="new-password" />
+            <button type="button" class="pwd-toggle-btn" id="signup-pwd-toggle" title="Show / Hide Password">
+              <span class="pwd-icon">👁️</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="auth-field-group">
+          <label class="auth-label" for="signup-confirm-password">Confirm Password</label>
+          <div class="password-wrapper">
+            <input type="password" id="signup-confirm-password" class="auth-input" placeholder="Re-enter your password" minlength="6" required autocomplete="new-password" />
+            <button type="button" class="pwd-toggle-btn" id="signup-confirm-pwd-toggle" title="Show / Hide Password">
+              <span class="pwd-icon">👁️</span>
+            </button>
+          </div>
+        </div>
+
+        <button type="submit" id="signup-submit-btn" class="primary-btn auth-submit-btn">
+          <span class="btn-text">Create Account</span>
+          <span class="spinner" id="signup-spinner" style="display: none;"></span>
+        </button>
+
+        <p class="auth-switch-prompt">
+          Already have an account? <a href="#" id="switch-to-login">Log in</a>
+        </p>
+      </form>
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+
+</html>
