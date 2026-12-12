@@ -173,3 +173,80 @@ def test_langgraph_workflow_triggers_summarization_at_threshold(in_memory_db):
         assert final_state["summarizer_output"] is not None
         assert "Finalizing setup." in final_state["routed_result"].model_output.content
         assert final_state["summarizer_output"].summary == "User configured requirements 0 and 1, then finalized setup."
+
+
+def test_langgraph_workflow_isolates_memory_between_conversations(in_memory_db):
+    memory_mgr = MemoryManager()
+    conv_a = "user-a-thread-1"
+    conv_b = "user-b-thread-2"
+
+    # Seed Thread A with a summary and messages
+    memory_mgr.save_messages(
+        conversation_id=conv_a,
+        user_prompt="My secret project is Apollo.",
+        assistant_response="Got it, tracking project Apollo.",
+        db=in_memory_db,
+    )
+
+    mock_classifier = MagicMock()
+    mock_classifier.classify.return_value = ClassificationOutput(
+        result=ClassificationResult(
+            complexity=ComplexityLevel.LOW,
+            reasoning_requirements=["Simple inquiry"],
+            recommended_tier=ModelTier.LOW,
+            recommended_model="llama3.2:1b",
+            confidence=0.95,
+            explanation="Basic inquiry.",
+        ),
+        latency_seconds=0.1,
+        tokens=TokenBreakdown(input_tokens=10, output_tokens=5, total_tokens=15),
+        raw_response="{}",
+        is_fallback=False,
+    )
+
+    captured_prompts = []
+
+    def fake_route_and_generate(prompt, classification):
+        captured_prompts.append(prompt)
+        return RoutedGenerationOutput(
+            routing_info=RoutingInfo(
+                selected_model="llama3.2:1b",
+                actual_model_used="llama3.2:1b",
+                provider="ollama",
+                fallback_occurred=False,
+                fallback_reason=None,
+            ),
+            model_output=ModelOutput(
+                content="Fresh response for Thread B.",
+                model_name="llama3.2:1b",
+                provider="ollama",
+                latency_seconds=0.2,
+                input_tokens=8,
+                output_tokens=6,
+                total_tokens=14,
+            ),
+        )
+
+    mock_router = MagicMock()
+    mock_router.route_and_generate.side_effect = fake_route_and_generate
+
+    graph = create_memory_chat_graph(
+        memory_manager=memory_mgr,
+        classifier=mock_classifier,
+        router_engine=mock_router,
+    )
+
+    # Execute Thread B -> must have zero memory from Thread A
+    state_b = graph.invoke({
+        "conversation_id": conv_b,
+        "user_id": 2,
+        "prompt": "Hello fresh chat!",
+        "db": in_memory_db,
+    })
+
+    assert len(captured_prompts) == 1
+    assert "Apollo" not in captured_prompts[0]
+    assert state_b["memory_context"].existing_summary == ""
+    assert state_b["memory_context"].recent_messages == []
+    assert state_b["routed_result"].model_output.content == "Fresh response for Thread B."
+

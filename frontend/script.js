@@ -58,6 +58,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Memory elements
   const convIdShort = document.getElementById("conv-id-short");
+  const conversationSelect = document.getElementById("conversation-select");
   const newChatBtn = document.getElementById("new-chat-btn");
   const memorySavingsPill = document.getElementById("memory-savings-pill");
   const summarizerBadge = document.getElementById("summarizer-badge");
@@ -192,13 +193,193 @@ document.addEventListener("DOMContentLoaded", () => {
     if (logoutBtn) logoutBtn.style.display = "inline-block";
   }
 
+  let latestResponseText = "";
+  let activeSessionNonce = 0;
+  let activeChatAbortController = null;
+  let currentConversationId = localStorage.getItem("current_conversation_id");
+
+  function invalidatePendingRequests() {
+    activeSessionNonce += 1;
+    if (activeChatAbortController) {
+      try {
+        activeChatAbortController.abort();
+      } catch (_) {}
+      activeChatAbortController = null;
+    }
+  }
+
+  function resetDashboardUI(summaryMessage) {
+    latestResponseText = "";
+    if (promptInput) promptInput.value = "";
+    if (charCount) charCount.textContent = "0 characters";
+    resetTierHighlights();
+    if (activeTierTag) {
+      activeTierTag.textContent = "Awaiting";
+      activeTierTag.style.color = "";
+    }
+    if (pipelineStatusBadge) {
+      pipelineStatusBadge.textContent = "Standby";
+      pipelineStatusBadge.style.background = "";
+      pipelineStatusBadge.style.color = "";
+    }
+    if (activeModelBadge) activeModelBadge.textContent = "Awaiting Output";
+    if (confidenceBadge) confidenceBadge.textContent = "Confidence: --";
+    if (explanationText) {
+      explanationText.textContent = "Submit a prompt to view detailed multi-dimensional complexity analysis.";
+    }
+    if (reasoningTagsContainer) {
+      reasoningTagsContainer.innerHTML = '<span class="empty-tag-hint">Awaiting prompt classification...</span>';
+    }
+    if (adaptiveCostVal) adaptiveCostVal.textContent = "$0.000000";
+    if (baselineCostVal) baselineCostVal.textContent = "$0.000000";
+    if (savingsAmountVal) savingsAmountVal.textContent = "$0.000000";
+    if (savingsPercentPill) savingsPercentPill.textContent = "--% Savings";
+    if (savingsMeterBar) savingsMeterBar.style.width = "0%";
+    if (savingsMeterText) savingsMeterText.textContent = "0% reduced";
+    if (costNotes) {
+      costNotes.textContent = "Ollama API cost is $0.00. Hardware and electricity are amortized locally.";
+    }
+    if (classificationLatencyVal) classificationLatencyVal.textContent = "-- s";
+    if (generationLatencyVal) generationLatencyVal.textContent = "-- s";
+    if (totalLatencyVal) totalLatencyVal.textContent = "-- s";
+    if (inputTokensVal) inputTokensVal.textContent = "--";
+    if (outputTokensVal) outputTokensVal.textContent = "--";
+    if (totalTokensVal) totalTokensVal.textContent = "--";
+    if (memorySavingsPill) memorySavingsPill.textContent = "0 Tokens Saved";
+    if (summarizerBadge) {
+      summarizerBadge.textContent = "Window Active";
+      summarizerBadge.style.background = "";
+      summarizerBadge.style.color = "";
+    }
+    if (rawTokensVal) rawTokensVal.textContent = "--";
+    if (optTokensVal) optTokensVal.textContent = "--";
+    if (reductionPctVal) reductionPctVal.textContent = "0.0%";
+    if (memorySummaryText) {
+      memorySummaryText.textContent =
+        summaryMessage ||
+        "No summary generated yet. Messages will be preserved and summarized when the conversation history reaches the configured threshold.";
+    }
+    if (responseContent) {
+      responseContent.innerHTML = `
+        <div class="placeholder-state">
+          <div class="placeholder-icon">💬</div>
+          <p>Type a prompt or choose a preset on the left, then click <strong>Route & Generate</strong>.</p>
+          <p class="placeholder-sub">The system will dynamically evaluate reasoning complexity, route to the right model, and optimize memory via LangGraph.</p>
+        </div>
+      `;
+    }
+    if (submitBtn) submitBtn.disabled = false;
+    if (btnSpinner) btnSpinner.style.display = "none";
+  }
+
+  function applyChatMetricsAndRouting(data, isRestored = false) {
+    if (!data) return;
+
+    if (pipelineStatusBadge) {
+      pipelineStatusBadge.textContent = isRestored ? "Restored" : "Complete";
+      pipelineStatusBadge.style.background = "rgba(16, 185, 129, 0.2)";
+      pipelineStatusBadge.style.color = "#34d399";
+    }
+
+    if (data.classification && data.routing) {
+      highlightRoute(
+        data.classification.recommended_tier,
+        data.routing.actual_model_used,
+        data.routing.fallback_occurred,
+        data.routing.fallback_reason
+      );
+      if (activeModelBadge) {
+        activeModelBadge.textContent = isRestored
+          ? `Restored from Session (${data.routing.actual_model_used})`
+          : `${data.routing.actual_model_used} (${String(data.routing.provider || "").toUpperCase()})`;
+      }
+    }
+
+    if (data.classification) {
+      if (confidenceBadge && typeof data.classification.confidence === "number") {
+        confidenceBadge.textContent = `Confidence: ${(data.classification.confidence * 100).toFixed(0)}%`;
+      }
+      if (explanationText) {
+        explanationText.textContent = data.classification.explanation || "No explanation provided.";
+      }
+      if (reasoningTagsContainer) {
+        reasoningTagsContainer.innerHTML = "";
+        if (data.classification.reasoning_requirements && data.classification.reasoning_requirements.length > 0) {
+          data.classification.reasoning_requirements.forEach((req) => {
+            const tag = document.createElement("span");
+            tag.className = "reasoning-tag";
+            tag.textContent = req;
+            reasoningTagsContainer.appendChild(tag);
+          });
+        } else {
+          reasoningTagsContainer.innerHTML = '<span class="empty-tag-hint">Standard direct query</span>';
+        }
+      }
+    }
+
+    if (data.metrics && data.metrics.cost_analysis) {
+      const cost = data.metrics.cost_analysis;
+      if (adaptiveCostVal) adaptiveCostVal.textContent = `$${cost.adaptive_cost.toFixed(6)}`;
+      if (baselineCostVal) baselineCostVal.textContent = `$${cost.baseline_cost.toFixed(6)}`;
+      if (savingsAmountVal) savingsAmountVal.textContent = `+$${cost.savings_amount.toFixed(6)}`;
+      if (savingsPercentPill) savingsPercentPill.textContent = `${cost.savings_percentage.toFixed(1)}% Savings`;
+      const safePct = Math.max(0, Math.min(100, cost.savings_percentage));
+      if (savingsMeterBar) savingsMeterBar.style.width = `${safePct}%`;
+      if (savingsMeterText) savingsMeterText.textContent = `${cost.savings_percentage.toFixed(1)}% reduced`;
+      if (costNotes) costNotes.textContent = cost.notes || "";
+    }
+
+    if (data.metrics) {
+      if (classificationLatencyVal && typeof data.metrics.classification_latency === "number") {
+        classificationLatencyVal.textContent = `${data.metrics.classification_latency.toFixed(3)} s`;
+      }
+      if (generationLatencyVal && typeof data.metrics.generation_latency === "number") {
+        generationLatencyVal.textContent = `${data.metrics.generation_latency.toFixed(3)} s`;
+      }
+      if (totalLatencyVal && typeof data.metrics.total_latency === "number") {
+        totalLatencyVal.textContent = `${data.metrics.total_latency.toFixed(3)} s`;
+      }
+      if (inputTokensVal) inputTokensVal.textContent = data.metrics.input_tokens !== null ? data.metrics.input_tokens : "--";
+      if (outputTokensVal) outputTokensVal.textContent = data.metrics.output_tokens !== null ? data.metrics.output_tokens : "--";
+      if (totalTokensVal) totalTokensVal.textContent = data.metrics.total_tokens !== null ? data.metrics.total_tokens : "--";
+
+      if (data.metrics.memory_metrics) {
+        const mem = data.metrics.memory_metrics;
+        if (memorySavingsPill) {
+          memorySavingsPill.textContent = `${mem.tokens_saved} Tokens Saved`;
+        }
+        if (rawTokensVal) rawTokensVal.textContent = mem.original_conversation_tokens;
+        if (optTokensVal) optTokensVal.textContent = mem.optimized_context_tokens;
+        if (reductionPctVal) {
+          reductionPctVal.textContent = `${mem.token_reduction_percentage.toFixed(1)}%`;
+        }
+        if (summarizerBadge) {
+          if (mem.summarization_triggered) {
+            summarizerBadge.textContent = "Summarized (120B)";
+            summarizerBadge.style.background = "rgba(16, 185, 129, 0.2)";
+            summarizerBadge.style.color = "#34d399";
+          } else {
+            summarizerBadge.textContent = "Window Active";
+            summarizerBadge.style.background = "";
+            summarizerBadge.style.color = "";
+          }
+        }
+      }
+    }
+  }
+
   function clearAuthSession() {
+    invalidatePendingRequests();
     setAuthToken(null);
     localStorage.removeItem("current_user");
     localStorage.removeItem("cached_memory_summary");
     localStorage.removeItem("current_conversation_id");
     currentConversationId = null;
     if (convIdShort) convIdShort.textContent = "new";
+    if (conversationSelect) {
+      conversationSelect.innerHTML = '<option value="" style="background:var(--bg-secondary);">new</option>';
+    }
+    resetDashboardUI();
     if (userProfilePill) userProfilePill.style.display = "none";
     if (logoutBtn) logoutBtn.style.display = "none";
     showAuthModal("login");
@@ -244,16 +425,17 @@ document.addEventListener("DOMContentLoaded", () => {
       renderUserProfile(data.user);
       hideAuthModal();
 
-      // Reset form
+      // Reset form and clear any prior user's UI/conversation state completely
       loginForm.reset();
-
-      // Clear any prior user's conversation ID from storage
+      invalidatePendingRequests();
       localStorage.removeItem("current_conversation_id");
       localStorage.removeItem("cached_memory_summary");
       currentConversationId = null;
+      resetDashboardUI("New conversation session initialized.");
 
-      // Refresh memory context for this user
-      await restoreConversationMemory();
+      // Start fresh empty conversation for newly logged-in user and populate their own thread list
+      await createNewConversationOnBackend();
+      await loadUserConversations();
     } catch (err) {
       showAuthAlert(err.message, "error");
     } finally {
@@ -329,10 +511,13 @@ document.addEventListener("DOMContentLoaded", () => {
       hideAuthModal();
 
       signupForm.reset();
+      invalidatePendingRequests();
       localStorage.removeItem("current_conversation_id");
       localStorage.removeItem("cached_memory_summary");
       currentConversationId = null;
-      await restoreConversationMemory();
+      resetDashboardUI("New conversation session initialized.");
+      await createNewConversationOnBackend();
+      await loadUserConversations();
     } catch (err) {
       showAuthAlert(err.message, "error");
     } finally {
@@ -343,9 +528,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Verify Current User Session on startup
   async function checkAuthSessionOnStartup() {
+    resetDashboardUI();
     const token = getAuthToken();
     if (!token) {
-      showAuthModal("login");
+      clearAuthSession();
       return;
     }
 
@@ -361,10 +547,17 @@ document.addEventListener("DOMContentLoaded", () => {
       localStorage.setItem("current_user", JSON.stringify(user));
       renderUserProfile(user);
       hideAuthModal();
-      restoreConversationMemory();
+
+      // Only restore an explicit selected conversation ID if one belongs to this session;
+      // otherwise initialize a clean, empty conversation.
+      if (currentConversationId) {
+        await restoreConversationMemory(currentConversationId);
+      } else {
+        await createNewConversationOnBackend();
+      }
+      await loadUserConversations();
     } catch (err) {
       console.warn("Could not verify session with backend:", err);
-      // If offline or network error, leave token in place but don't hard block UI if cached user exists
       const cachedUserStr = localStorage.getItem("current_user");
       if (cachedUserStr) {
         try {
@@ -375,142 +568,192 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // Conversation session state & backend synchronization
-  let currentConversationId = localStorage.getItem("current_conversation_id");
-  if (convIdShort) {
-    convIdShort.textContent = currentConversationId ? currentConversationId.slice(0, 8) : "new";
+  function updateActiveThreadDisplay(convId) {
+    if (convIdShort) {
+      convIdShort.textContent = convId ? convId.slice(0, 8) : "new";
+    }
+    if (conversationSelect && convId) {
+      const hasOption = Array.from(conversationSelect.options).some(opt => opt.value === convId);
+      if (!hasOption) {
+        const opt = document.createElement("option");
+        opt.value = convId;
+        opt.textContent = `${convId.slice(0, 12)} (New Chat)`;
+        opt.style.background = "var(--bg-secondary)";
+        conversationSelect.prepend(opt);
+      }
+      conversationSelect.value = convId;
+    }
+  }
+
+  async function loadUserConversations() {
+    if (!conversationSelect || !getAuthToken()) return;
+    const nonce = activeSessionNonce;
+    try {
+      const res = await fetch(`${API_BASE}/api/conversations`, {
+        headers: getAuthHeaders(),
+      });
+      if (nonce !== activeSessionNonce) return;
+      if (!res.ok) return;
+      const data = await res.json();
+      const convs = (data && Array.isArray(data.conversations)) ? data.conversations : [];
+      conversationSelect.innerHTML = "";
+      convs.forEach((c) => {
+        const opt = document.createElement("option");
+        opt.value = c.conversation_id;
+        opt.textContent = `${c.conversation_id.slice(0, 8)} — ${c.title || "New Chat"}`;
+        opt.style.background = "var(--bg-secondary)";
+        conversationSelect.appendChild(opt);
+      });
+      if (currentConversationId) {
+        updateActiveThreadDisplay(currentConversationId);
+      }
+    } catch (e) {
+      console.warn("Failed to load conversation list:", e);
+    }
   }
 
   // Securely create a new conversation thread on backend associated with current authenticated user
   async function createNewConversationOnBackend() {
+    const nonce = activeSessionNonce;
     try {
       const res = await fetch(`${API_BASE}/api/conversations/new`, {
         method: "POST",
         headers: getAuthHeaders(),
       });
+      if (nonce !== activeSessionNonce) return currentConversationId;
+      if (res.status === 401) {
+        clearAuthSession();
+        return null;
+      }
       if (res.ok) {
         const data = await res.json();
         if (data && data.conversation_id) {
           currentConversationId = data.conversation_id;
           localStorage.setItem("current_conversation_id", currentConversationId);
           localStorage.removeItem("cached_memory_summary");
-          if (convIdShort) convIdShort.textContent = currentConversationId.slice(0, 8);
+          updateActiveThreadDisplay(currentConversationId);
           return currentConversationId;
         }
       }
     } catch (e) {
       console.warn("Could not create conversation on backend:", e);
     }
-    // Fallback if backend offline
-    if (window.crypto && window.crypto.randomUUID) {
-      currentConversationId = "conv-" + window.crypto.randomUUID().slice(0, 12);
-    } else {
-      currentConversationId = "conv-" + Math.random().toString(36).substring(2, 10);
-    }
-    localStorage.setItem("current_conversation_id", currentConversationId);
-    localStorage.removeItem("cached_memory_summary");
-    if (convIdShort) convIdShort.textContent = currentConversationId.slice(0, 8);
     return currentConversationId;
   }
 
-  // Restore memory summary immediately from localStorage if cached
-  const cachedMemorySummary = localStorage.getItem("cached_memory_summary");
-  if (cachedMemorySummary && memorySummaryText) {
-    memorySummaryText.textContent = cachedMemorySummary;
-    if (summarizerBadge) {
-      summarizerBadge.textContent = "Summarized (120B)";
-      summarizerBadge.style.background = "rgba(16, 185, 129, 0.2)";
-      summarizerBadge.style.color = "#34d399";
+  // Restore ONLY the specified conversation from PostgreSQL after verifying ownership
+  async function restoreConversationMemory(targetConvId) {
+    const nonce = activeSessionNonce;
+    const convToLoad = targetConvId || currentConversationId;
+    if (!convToLoad) {
+      resetDashboardUI("Ready. Conversation memory and summarization will track here.");
+      await createNewConversationOnBackend();
+      return;
     }
-  }
 
-  // Restore persistent conversation memory from PostgreSQL on page load/refresh
-  async function restoreConversationMemory() {
     try {
-      let res = null;
-      if (currentConversationId) {
-        res = await fetch(`${API_BASE}/api/conversations/${currentConversationId}`, {
-          headers: getAuthHeaders(),
-        });
-        // If 403 (belongs to another user) or 404, purge stale ID
-        if (res.status === 403 || res.status === 404) {
-          console.warn(`Thread ${currentConversationId} invalid or inaccessible (${res.status}). Resetting conversation.`);
-          localStorage.removeItem("current_conversation_id");
-          localStorage.removeItem("cached_memory_summary");
-          currentConversationId = null;
-          res = null;
-        }
-      }
+      const res = await fetch(`${API_BASE}/api/conversations/${convToLoad}`, {
+        headers: getAuthHeaders(),
+      });
+      if (nonce !== activeSessionNonce) return;
 
-      // If current thread has no data or wasn't found/accessible, check latest active conversation for current user
-      if (!res || !res.ok) {
-        res = await fetch(`${API_BASE}/api/conversations/latest`, {
-          headers: getAuthHeaders(),
-        });
-      }
-
-      if (res && res.status === 401) {
+      if (res.status === 401) {
         clearAuthSession();
         return;
       }
 
-      if (res && res.ok) {
-        const data = await res.json();
-        if (data && data.conversation_id) {
-          currentConversationId = data.conversation_id;
-          localStorage.setItem("current_conversation_id", currentConversationId);
-          if (convIdShort) convIdShort.textContent = currentConversationId.slice(0, 8);
-        } else {
-          // No previous conversation found for this user; provision a new one
-          await createNewConversationOnBackend();
-        }
+      if (res.status === 403 || res.status === 404) {
+        console.warn(`Thread ${convToLoad} invalid or inaccessible (${res.status}). Provisioning fresh conversation.`);
+        localStorage.removeItem("current_conversation_id");
+        localStorage.removeItem("cached_memory_summary");
+        currentConversationId = null;
+        resetDashboardUI("New conversation session initialized.");
+        await createNewConversationOnBackend();
+        await loadUserConversations();
+        return;
+      }
 
-        if (data && data.summary) {
-          if (memorySummaryText) {
-            memorySummaryText.textContent = data.summary;
-          }
-          localStorage.setItem("cached_memory_summary", data.summary);
-          if (summarizerBadge) {
-            summarizerBadge.textContent = "Summarized (120B)";
-            summarizerBadge.style.background = "rgba(16, 185, 129, 0.2)";
-            summarizerBadge.style.color = "#34d399";
-          }
-          if (memorySavingsPill) {
-            memorySavingsPill.textContent = `${data.messages_summarized || 0} Msgs Compressed`;
-          }
-        } else if (data && data.messages && data.messages.length > 0) {
-          if (!cachedMemorySummary && memorySummaryText) {
-            memorySummaryText.textContent = `Active session (${data.messages.length} messages in database). Sliding window active; summarization triggers at threshold (6 messages).`;
-          }
-          if (summarizerBadge && !cachedMemorySummary) {
-            summarizerBadge.textContent = `Window Active (${data.messages.length} msgs)`;
-          }
-        } else {
-          if (memorySummaryText) {
-            memorySummaryText.textContent = "Ready. Conversation memory and summarization will track here.";
-          }
-        }
+      if (!res.ok) {
+        resetDashboardUI();
+        return;
+      }
 
-        // Restore latest assistant response into response card if currently in standby
-        if (data && data.messages && data.messages.length > 0) {
-          const lastAssistant = [...data.messages].reverse().find(m => m.role === "assistant");
-          if (lastAssistant && responseContent && responseContent.querySelector(".placeholder-state")) {
-            responseContent.innerHTML = renderFormattedResponse(lastAssistant.content);
-            if (activeModelBadge) activeModelBadge.textContent = "Restored from Session";
-          }
+      const data = await res.json();
+      if (nonce !== activeSessionNonce) return;
+
+      if (data && data.conversation_id) {
+        currentConversationId = data.conversation_id;
+        localStorage.setItem("current_conversation_id", currentConversationId);
+        updateActiveThreadDisplay(currentConversationId);
+      }
+
+      // If conversation is empty (no messages yet), ensure UI stays cleanly empty
+      if (!data || !data.messages || data.messages.length === 0) {
+        resetDashboardUI("Ready. Conversation memory and summarization will track here.");
+        return;
+      }
+
+      // Restore verified conversation's memory summary & metrics
+      if (data.summary) {
+        if (memorySummaryText) memorySummaryText.textContent = data.summary;
+        if (summarizerBadge) {
+          summarizerBadge.textContent = "Summarized (120B)";
+          summarizerBadge.style.background = "rgba(16, 185, 129, 0.2)";
+          summarizerBadge.style.color = "#34d399";
+        }
+        if (memorySavingsPill) {
+          memorySavingsPill.textContent = `${data.messages_summarized || 0} Msgs Compressed`;
         }
       } else {
-        // If no conversations exist yet, create a fresh one
-        if (!currentConversationId) {
-          await createNewConversationOnBackend();
+        if (memorySummaryText) {
+          memorySummaryText.textContent = `Active session (${data.messages.length} messages in database). Sliding window active; summarization triggers at threshold (6 messages).`;
         }
+        if (summarizerBadge) {
+          summarizerBadge.textContent = `Window Active (${data.messages.length} msgs)`;
+          summarizerBadge.style.background = "";
+          summarizerBadge.style.color = "";
+        }
+      }
+
+      // Restore corresponding classification/routing/metrics if available
+      if (data.last_response_metadata) {
+        applyChatMetricsAndRouting(data.last_response_metadata, true);
+      } else {
+        if (pipelineStatusBadge) {
+          pipelineStatusBadge.textContent = "Restored";
+          pipelineStatusBadge.style.background = "rgba(16, 185, 129, 0.2)";
+          pipelineStatusBadge.style.color = "#34d399";
+        }
+      }
+
+      // Restore latest assistant response strictly for THIS conversation
+      const lastAssistant = [...data.messages].reverse().find(m => m.role === "assistant");
+      if (lastAssistant && responseContent) {
+        responseContent.innerHTML = renderFormattedResponse(lastAssistant.content);
+        if (activeModelBadge && !data.last_response_metadata) {
+          activeModelBadge.textContent = "Restored from Session";
+        }
+      } else if (responseContent) {
+        resetDashboardUI();
       }
     } catch (err) {
       console.warn("Could not load persistent memory from PostgreSQL:", err);
-      if (!currentConversationId) {
-        await createNewConversationOnBackend();
+      if (nonce === activeSessionNonce) {
+        resetDashboardUI();
       }
     }
+  }
+
+  if (conversationSelect) {
+    conversationSelect.addEventListener("change", async () => {
+      const selectedId = conversationSelect.value;
+      if (!selectedId || selectedId === currentConversationId) return;
+      invalidatePendingRequests();
+      currentConversationId = selectedId;
+      localStorage.setItem("current_conversation_id", currentConversationId);
+      resetDashboardUI("Loading conversation memory...");
+      await restoreConversationMemory(selectedId);
+    });
   }
 
   // Check authentication session on application startup
@@ -519,53 +762,15 @@ document.addEventListener("DOMContentLoaded", () => {
   // Handle New Chat click
   if (newChatBtn) {
     newChatBtn.addEventListener("click", async () => {
+      invalidatePendingRequests();
+      localStorage.removeItem("current_conversation_id");
+      localStorage.removeItem("cached_memory_summary");
+      currentConversationId = null;
+      resetDashboardUI("New conversation session initialized. Previous memory cleared for this session.");
       await createNewConversationOnBackend();
-      promptInput.value = "";
-      charCount.textContent = "0 characters";
-      resetTierHighlights();
-      pipelineStatusBadge.textContent = "Standby";
-      pipelineStatusBadge.style.background = "";
-      pipelineStatusBadge.style.color = "";
-      activeModelBadge.textContent = "Awaiting Output";
-      confidenceBadge.textContent = "Confidence: --";
-      explanationText.textContent = "Enter a prompt on the left to begin.";
-      reasoningTagsContainer.innerHTML = '<span class="empty-tag-hint">Awaiting prompt classification...</span>';
-      adaptiveCostVal.textContent = "--";
-      baselineCostVal.textContent = "--";
-      savingsAmountVal.textContent = "--";
-      savingsPercentPill.textContent = "0.0% Savings";
-      savingsMeterBar.style.width = "0%";
-      savingsMeterText.textContent = "0.0% reduced";
-      costNotes.textContent = "";
-      classificationLatencyVal.textContent = "-- s";
-      generationLatencyVal.textContent = "-- s";
-      totalLatencyVal.textContent = "-- s";
-      inputTokensVal.textContent = "--";
-      outputTokensVal.textContent = "--";
-      totalTokensVal.textContent = "--";
-      if (memorySavingsPill) memorySavingsPill.textContent = "0 Tokens Saved";
-      if (summarizerBadge) {
-        summarizerBadge.textContent = "Window Active";
-        summarizerBadge.style.background = "";
-        summarizerBadge.style.color = "";
-      }
-      if (rawTokensVal) rawTokensVal.textContent = "--";
-      if (optTokensVal) optTokensVal.textContent = "--";
-      if (reductionPctVal) reductionPctVal.textContent = "0.0%";
-      if (memorySummaryText) {
-        memorySummaryText.textContent = "New conversation session initialized. Previous memory cleared for this session.";
-      }
-      responseContent.innerHTML = `
-        <div class="placeholder-state">
-          <div class="placeholder-icon">💬</div>
-          <p>Type a prompt or choose a preset on the left, then click <strong>Route & Generate</strong>.</p>
-          <p class="placeholder-sub">The system will dynamically evaluate reasoning complexity, route to the right model, and optimize memory via LangGraph.</p>
-        </div>
-      `;
+      await loadUserConversations();
     });
   }
-
-  let latestResponseText = "";
 
   // 1. Check Health & Connectivity
   async function checkHealth() {
@@ -673,6 +878,17 @@ document.addEventListener("DOMContentLoaded", () => {
     const prompt = promptInput.value.trim();
     if (!prompt) return;
 
+    if (!currentConversationId) {
+      await createNewConversationOnBackend();
+    }
+
+    const requestNonce = activeSessionNonce;
+    const targetConversationId = currentConversationId;
+    if (activeChatAbortController) {
+      try { activeChatAbortController.abort(); } catch (_) {}
+    }
+    activeChatAbortController = new AbortController();
+
     // UI Loading state
     submitBtn.disabled = true;
     btnSpinner.style.display = "inline-block";
@@ -691,8 +907,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const response = await fetch(`${API_BASE}/api/chat`, {
         method: "POST",
         headers: getAuthHeaders(),
-        body: JSON.stringify({ prompt, conversation_id: currentConversationId }),
+        body: JSON.stringify({ prompt, conversation_id: targetConversationId }),
+        signal: activeChatAbortController.signal,
       });
+
+      // Ignore stale async response if user switched threads, clicked + New Chat, or signed out
+      if (requestNonce !== activeSessionNonce || targetConversationId !== currentConversationId) {
+        return;
+      }
 
       if (response.status === 401) {
         clearAuthSession();
@@ -714,108 +936,38 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       const data = await response.json();
-
-      // Update Pipeline Status
-      pipelineStatusBadge.textContent = "Complete";
-      pipelineStatusBadge.style.background = "rgba(16, 185, 129, 0.2)";
-      pipelineStatusBadge.style.color = "#34d399";
-
-      // Highlight routing
-      const tier = data.classification.recommended_tier;
-      highlightRoute(
-        tier,
-        data.routing.actual_model_used,
-        data.routing.fallback_occurred,
-        data.routing.fallback_reason
-      );
-
-      // Model badge
-      activeModelBadge.textContent = `${data.routing.actual_model_used} (${data.routing.provider.toUpperCase()})`;
-
-      // Classification Details
-      confidenceBadge.textContent = `Confidence: ${(data.classification.confidence * 100).toFixed(0)}%`;
-      explanationText.textContent = data.classification.explanation || "No explanation provided.";
-
-      // Reasoning tags
-      reasoningTagsContainer.innerHTML = "";
-      if (data.classification.reasoning_requirements && data.classification.reasoning_requirements.length > 0) {
-        data.classification.reasoning_requirements.forEach((req) => {
-          const tag = document.createElement("span");
-          tag.className = "reasoning-tag";
-          tag.textContent = req;
-          reasoningTagsContainer.appendChild(tag);
-        });
-      } else {
-        reasoningTagsContainer.innerHTML = '<span class="empty-tag-hint">Standard direct query</span>';
+      if (requestNonce !== activeSessionNonce || targetConversationId !== currentConversationId) {
+        return;
       }
 
-      // Cost Analysis
-      const cost = data.metrics.cost_analysis;
-      adaptiveCostVal.textContent = `$${cost.adaptive_cost.toFixed(6)}`;
-      baselineCostVal.textContent = `$${cost.baseline_cost.toFixed(6)}`;
-      savingsAmountVal.textContent = `+$${cost.savings_amount.toFixed(6)}`;
-      savingsPercentPill.textContent = `${cost.savings_percentage.toFixed(1)}% Savings`;
-
-      const safePct = Math.max(0, Math.min(100, cost.savings_percentage));
-      savingsMeterBar.style.width = `${safePct}%`;
-      savingsMeterText.textContent = `${cost.savings_percentage.toFixed(1)}% reduced`;
-      costNotes.textContent = cost.notes || "";
-
-      // Performance Telemetry
-      classificationLatencyVal.textContent = `${data.metrics.classification_latency.toFixed(3)} s`;
-      generationLatencyVal.textContent = `${data.metrics.generation_latency.toFixed(3)} s`;
-      totalLatencyVal.textContent = `${data.metrics.total_latency.toFixed(3)} s`;
-
-      inputTokensVal.textContent = data.metrics.input_tokens !== null ? data.metrics.input_tokens : "--";
-      outputTokensVal.textContent = data.metrics.output_tokens !== null ? data.metrics.output_tokens : "--";
-      totalTokensVal.textContent = data.metrics.total_tokens !== null ? data.metrics.total_tokens : "--";
+      applyChatMetricsAndRouting(data, false);
 
       // Memory Metrics & Summary
       if (data.conversation_id) {
         currentConversationId = data.conversation_id;
         localStorage.setItem("current_conversation_id", currentConversationId);
-        if (convIdShort) convIdShort.textContent = currentConversationId.slice(0, 8);
-      }
-
-      if (data.metrics && data.metrics.memory_metrics) {
-        const mem = data.metrics.memory_metrics;
-        if (memorySavingsPill) {
-          memorySavingsPill.textContent = `${mem.tokens_saved} Tokens Saved`;
-        }
-        if (rawTokensVal) rawTokensVal.textContent = mem.original_conversation_tokens;
-        if (optTokensVal) optTokensVal.textContent = mem.optimized_context_tokens;
-        if (reductionPctVal) {
-          reductionPctVal.textContent = `${mem.token_reduction_percentage.toFixed(1)}%`;
-        }
-        if (summarizerBadge) {
-          if (mem.summarization_triggered) {
-            summarizerBadge.textContent = "Summarized (120B)";
-            summarizerBadge.style.background = "rgba(16, 185, 129, 0.2)";
-            summarizerBadge.style.color = "#34d399";
-          } else {
-            summarizerBadge.textContent = "Window Active";
-            summarizerBadge.style.background = "";
-            summarizerBadge.style.color = "";
-          }
-        }
+        updateActiveThreadDisplay(currentConversationId);
       }
 
       if (memorySummaryText) {
         if (data.conversation_summary) {
           memorySummaryText.textContent = data.conversation_summary;
-          localStorage.setItem("cached_memory_summary", data.conversation_summary);
         } else {
-          const existingCached = localStorage.getItem("cached_memory_summary");
-          if (!existingCached) {
-            memorySummaryText.textContent = "No summary generated yet. Messages are being preserved in the recent sliding window.";
-          }
+          memorySummaryText.textContent = "No summary generated yet. Messages are being preserved in the recent sliding window.";
         }
       }
 
       // Render response
       responseContent.innerHTML = renderFormattedResponse(data.result.response);
+      await loadUserConversations();
 
     } catch (err) {
+      if (err && err.name === "AbortError") {
+        return;
+      }
+      if (requestNonce !== activeSessionNonce || targetConversationId !== currentConversationId) {
+        return;
+      }
       console.error("Chat execution failed:", err);
       pipelineStatusBadge.textContent = "Error";
       pipelineStatusBadge.style.background = "rgba(239, 68, 68, 0.2)";
@@ -838,7 +990,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (errorMsg.includes("403") || errorMsg.includes("belongs to another user") || errorMsg.includes("Access denied")) {
         errorCategory = "Conversation Ownership Error";
-        // Purge the unauthorized foreign thread and immediately provision a new conversation for this user
         console.warn("Detected 403 ownership conflict. Automatically switching to a new owned conversation.");
         localStorage.removeItem("current_conversation_id");
         localStorage.removeItem("cached_memory_summary");
@@ -863,8 +1014,10 @@ document.addEventListener("DOMContentLoaded", () => {
         </div>
       `;
     } finally {
-      submitBtn.disabled = false;
-      btnSpinner.style.display = "none";
+      if (requestNonce === activeSessionNonce) {
+        submitBtn.disabled = false;
+        btnSpinner.style.display = "none";
+      }
     }
   });
 

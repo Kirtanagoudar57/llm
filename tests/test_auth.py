@@ -312,3 +312,179 @@ def test_new_chat_cross_user_chat_rejection(client):
     assert bob_chat_res.status_code == 403
     assert "access denied" in bob_chat_res.json()["detail"].lower()
 
+
+def test_full_conversation_isolation_new_chat_and_restoration(client):
+    from unittest.mock import patch
+    from app.schemas.request_response import ClassificationResult, ComplexityLevel, ModelTier, TokenBreakdown
+    from app.classifiers.complexity_classifier import ClassificationOutput
+    from app.routing.router import RoutedGenerationOutput, RoutingInfo
+    from app.models.local_model import ModelOutput
+
+    # Register User A & User B
+    suffix_a = uuid.uuid4().hex[:6]
+    client.post("/auth/register", json={
+        "full_name": "Isolation A",
+        "email": f"iso_a_{suffix_a}@example.com",
+        "username": f"iso_a_{suffix_a}",
+        "password": "Password123!",
+    })
+    token_a = client.post("/auth/login", json={
+        "email_or_username": f"iso_a_{suffix_a}",
+        "password": "Password123!",
+    }).json()["access_token"]
+
+    suffix_b = uuid.uuid4().hex[:6]
+    client.post("/auth/register", json={
+        "full_name": "Isolation B",
+        "email": f"iso_b_{suffix_b}@example.com",
+        "username": f"iso_b_{suffix_b}",
+        "password": "Password123!",
+    })
+    token_b = client.post("/auth/login", json={
+        "email_or_username": f"iso_b_{suffix_b}",
+        "password": "Password123!",
+    }).json()["access_token"]
+
+    mock_clf = ClassificationOutput(
+        result=ClassificationResult(
+            complexity=ComplexityLevel.LOW,
+            reasoning_requirements=["Simple fact"],
+            recommended_tier=ModelTier.LOW,
+            recommended_model="llama3.2:1b",
+            confidence=0.95,
+            explanation="Simple query.",
+        ),
+        latency_seconds=0.12,
+        tokens=TokenBreakdown(input_tokens=20, output_tokens=10, total_tokens=30),
+        raw_response="{}",
+        is_fallback=False,
+    )
+    mock_route = RoutedGenerationOutput(
+        routing_info=RoutingInfo(
+            selected_model="llama3.2:1b",
+            actual_model_used="llama3.2:1b",
+            provider="ollama",
+            fallback_occurred=False,
+            fallback_reason=None,
+        ),
+        model_output=ModelOutput(
+            content="Response specific to User A Chat 1.",
+            model_name="llama3.2:1b",
+            provider="ollama",
+            latency_seconds=0.25,
+            input_tokens=15,
+            output_tokens=12,
+            total_tokens=27,
+        ),
+    )
+
+    # 1. User A creates Chat 1 and submits a prompt
+    c1_res = client.post("/api/conversations/new", headers={"Authorization": f"Bearer {token_a}"})
+    assert c1_res.status_code == 200
+    chat1_id = c1_res.json()["conversation_id"]
+
+    with patch("app.api.endpoints.classifier.classify", return_value=mock_clf), \
+         patch("app.api.endpoints.router_engine.route_and_generate", return_value=mock_route) as mock_rg:
+        # Empty prompt must be rejected with 400 and not invoke classifier/router
+        empty_res = client.post("/api/chat", json={"prompt": "   ", "conversation_id": chat1_id}, headers={"Authorization": f"Bearer {token_a}"})
+        assert empty_res.status_code == 400
+        assert mock_rg.call_count == 0
+
+        chat_res = client.post("/api/chat", json={"prompt": "User A secret question", "conversation_id": chat1_id}, headers={"Authorization": f"Bearer {token_a}"})
+        assert chat_res.status_code == 200
+        assert chat_res.json()["result"]["response"] == "Response specific to User A Chat 1."
+
+    # 2. User A creates Chat 2 -> must be completely empty (no Chat 1 response or metadata!)
+    c2_res = client.post("/api/conversations/new", headers={"Authorization": f"Bearer {token_a}"})
+    assert c2_res.status_code == 200
+    chat2_id = c2_res.json()["conversation_id"]
+    assert chat2_id != chat1_id
+
+    c2_history = client.get(f"/api/conversations/{chat2_id}", headers={"Authorization": f"Bearer {token_a}"})
+    assert c2_history.status_code == 200
+    assert c2_history.json()["messages"] == []
+    assert c2_history.json()["summary"] is None
+    assert c2_history.json()["last_response_metadata"] is None
+
+    # 3. User A reopens Chat 1 -> sees Chat 1's response + classification/routing/metrics metadata
+    c1_history = client.get(f"/api/conversations/{chat1_id}", headers={"Authorization": f"Bearer {token_a}"})
+    assert c1_history.status_code == 200
+    c1_data = c1_history.json()
+    assert len(c1_data["messages"]) == 2
+    assert c1_data["messages"][1]["content"] == "Response specific to User A Chat 1."
+    assert c1_data["last_response_metadata"] is not None
+    assert c1_data["last_response_metadata"]["classification"]["recommended_tier"] == "LOW"
+
+    # 4. User A's conversation list contains Chat 1 & Chat 2; User B's list contains neither
+    list_a = client.get("/api/conversations", headers={"Authorization": f"Bearer {token_a}"})
+    assert list_a.status_code == 200
+    ids_a = [c["conversation_id"] for c in list_a.json()["conversations"]]
+    assert chat1_id in ids_a and chat2_id in ids_a
+
+    list_b = client.get("/api/conversations", headers={"Authorization": f"Bearer {token_b}"})
+    assert list_b.status_code == 200
+    ids_b = [c["conversation_id"] for c in list_b.json()["conversations"]]
+    assert chat1_id not in ids_b and chat2_id not in ids_b
+
+    # 5. User B creates a new chat -> empty, never sees User A's response, and /latest returns only B's own chat
+    cb_res = client.post("/api/conversations/new", headers={"Authorization": f"Bearer {token_b}"})
+    assert cb_res.status_code == 200
+    chat_b_id = cb_res.json()["conversation_id"]
+    latest_b = client.get("/api/conversations/latest", headers={"Authorization": f"Bearer {token_b}"})
+    assert latest_b.status_code == 200
+    assert latest_b.json()["conversation_id"] == chat_b_id
+    assert latest_b.json()["messages"] == []
+
+    # 6. Unauthenticated calls to /api/conversations/latest must NOT leak global/unowned conversations
+    anon_latest = client.get("/api/conversations/latest")
+    assert anon_latest.status_code == 200
+    assert anon_latest.json()["conversation_id"] is None
+    assert anon_latest.json()["messages"] == []
+
+    # 7. Unauthenticated calls to /api/conversations or /api/conversations/new must return 401
+    assert client.get("/api/conversations").status_code == 401
+    assert client.post("/api/conversations/new").status_code == 401
+
+    # 8. Authenticated user cannot claim or access an unowned (legacy user_id=None) conversation
+    db = SessionLocal()
+    legacy_id = f"legacy-unowned-{uuid.uuid4().hex[:8]}"
+    try:
+        db.add(Conversation(id=legacy_id, user_id=None))
+        db.add(ConversationMessage(conversation_id=legacy_id, role="assistant", content="Legacy leaked answer", token_count=3))
+        db.commit()
+    finally:
+        db.close()
+
+    legacy_get = client.get(f"/api/conversations/{legacy_id}", headers={"Authorization": f"Bearer {token_b}"})
+    assert legacy_get.status_code == 403
+
+    # 9. Analytics endpoint: User A sees their 1 chat request; User B sees empty (0 requests, None costs)
+    analytics_a = client.get("/api/analytics?range=all", headers={"Authorization": f"Bearer {token_a}"})
+    assert analytics_a.status_code == 200
+    a_json = analytics_a.json()
+    assert a_json["total_requests"] == 1
+    assert a_json["cost_summary"]["adaptive_cost"] is not None
+    assert a_json["complexity_distribution"][0]["tier"] == "LOW"
+
+    analytics_b = client.get("/api/analytics?range=all", headers={"Authorization": f"Bearer {token_b}"})
+    assert analytics_b.status_code == 200
+    b_json = analytics_b.json()
+    assert b_json["total_requests"] == 0
+    assert b_json["cost_summary"]["adaptive_cost"] is None
+
+    # Unauthenticated analytics and memory must return 401
+    assert client.get("/api/analytics").status_code == 401
+    assert client.get("/api/memory").status_code == 401
+
+    # 10. Memory endpoint: User A sees their memory metrics; User B gets 403 on User A's thread
+    mem_a = client.get(f"/api/memory/{chat1_id}", headers={"Authorization": f"Bearer {token_a}"})
+    assert mem_a.status_code == 200
+    assert mem_a.json()["total_messages"] == 2
+    assert mem_a.json()["memory_status"] == "Window Active"
+    assert mem_a.json()["full_history_tokens"] > 0
+
+    mem_b_intruder = client.get(f"/api/memory/{chat1_id}", headers={"Authorization": f"Bearer {token_b}"})
+    assert mem_b_intruder.status_code == 403
+
+
+

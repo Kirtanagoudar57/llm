@@ -37,6 +37,17 @@ def test_get_health(client):
     assert "groq" in data
 
 
+def test_ui_serves_built_react_app(client):
+    import re
+    response = client.get("/ui")
+    assert response.status_code == 200
+    assert '<div id="root"></div>' in response.text
+    asset_match = re.search(r'src="(/assets/[^"]+)"', response.text)
+    assert asset_match is not None
+    asset_res = client.get(asset_match.group(1))
+    assert asset_res.status_code == 200
+
+
 def test_chat_empty_prompt_returns_400(client):
     response = client.post("/api/chat", json={"prompt": "   "})
     assert response.status_code == 400

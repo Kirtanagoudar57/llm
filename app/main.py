@@ -59,28 +59,39 @@ async def log_requests_middleware(request, call_next):
 app.include_router(auth_router)
 app.include_router(api_router)
 
-# Mount frontend static files and root asset routes
+# Mount frontend static files and root asset routes (supports built React app in frontend/dist)
 frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
-if frontend_dir.exists():
+frontend_dist_dir = frontend_dir / "dist"
+active_frontend_dir = frontend_dist_dir if (frontend_dist_dir / "index.html").exists() else frontend_dir
+
+if active_frontend_dir.exists():
     @app.api_route("/ui", methods=["GET", "POST", "HEAD"], include_in_schema=False)
     @app.api_route("/ui/", methods=["GET", "POST", "HEAD"], include_in_schema=False)
     async def serve_ui():
-        index_file = frontend_dir / "index.html"
+        index_file = active_frontend_dir / "index.html"
         if index_file.exists():
             return FileResponse(index_file)
         return {"error": "Frontend index.html not found"}
 
+    assets_dir = active_frontend_dir / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
     @app.api_route("/style.css", methods=["GET", "HEAD"], include_in_schema=False)
     async def serve_css():
-        css_file = frontend_dir / "style.css"
-        return FileResponse(css_file, media_type="text/css")
+        css_file = active_frontend_dir / "style.css"
+        if css_file.exists():
+            return FileResponse(css_file, media_type="text/css")
+        return FileResponse(frontend_dir / "style.css", media_type="text/css")
 
     @app.api_route("/script.js", methods=["GET", "HEAD"], include_in_schema=False)
     async def serve_js():
-        js_file = frontend_dir / "script.js"
-        return FileResponse(js_file, media_type="application/javascript")
+        js_file = active_frontend_dir / "script.js"
+        if js_file.exists():
+            return FileResponse(js_file, media_type="application/javascript")
+        return FileResponse(frontend_dir / "script.js", media_type="application/javascript")
 
-    app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
+    app.mount("/static", StaticFiles(directory=str(active_frontend_dir)), name="static")
 else:
     logger.warning(f"Frontend directory not found at {frontend_dir}")
 
