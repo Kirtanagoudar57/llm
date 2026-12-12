@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Integer, Text, DateTime, ForeignKey
+from sqlalchemy import Column, String, Integer, Float, Boolean, Text, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
 from app.db.database import Base
 
@@ -34,6 +34,7 @@ class Conversation(Base):
 
     id = Column(String(64), primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    last_response_metadata = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -62,6 +63,7 @@ class ConversationMessage(Base):
     role = Column(String(20), nullable=False)  # "user" or "assistant"
     content = Column(Text, nullable=False)
     token_count = Column(Integer, default=0)
+    metadata_json = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
     conversation = relationship("Conversation", back_populates="messages")
@@ -77,6 +79,33 @@ class ConversationSummary(Base):
     messages_summarized = Column(Integer, default=0)
     summarizer_input_tokens = Column(Integer, default=0)
     summarizer_output_tokens = Column(Integer, default=0)
+    last_latency = Column(Float, nullable=True)
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     conversation = relationship("Conversation", back_populates="summary")
+
+
+class RequestLog(Base):
+    """Stores per-request routing, latency, token, and cost telemetry for historical analytics."""
+    __tablename__ = "request_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    conversation_id = Column(String(64), ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    complexity = Column(String(20), nullable=False)
+    selected_model = Column(String(128), nullable=False)
+    actual_model_used = Column(String(128), nullable=False)
+    provider = Column(String(32), nullable=False)
+    fallback_occurred = Column(Boolean, default=False)
+    classification_latency = Column(Float, default=0.0)
+    generation_latency = Column(Float, default=0.0)
+    total_latency = Column(Float, default=0.0)
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    total_tokens = Column(Integer, nullable=True)
+    adaptive_cost = Column(Float, default=0.0)
+    baseline_cost = Column(Float, default=0.0)
+    savings_amount = Column(Float, default=0.0)
+    summarization_cost = Column(Float, default=0.0)
+    tokens_saved = Column(Integer, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, index=True)

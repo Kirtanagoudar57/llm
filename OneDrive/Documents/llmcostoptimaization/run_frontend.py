@@ -12,6 +12,8 @@ PORT = 3000
 BACKEND_PORT = 8000
 PROJECT_ROOT = Path(__file__).resolve().parent
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
+FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
+SERVE_DIR = FRONTEND_DIST_DIR if (FRONTEND_DIST_DIR / "index.html").exists() else FRONTEND_DIR
 
 
 def is_backend_running() -> bool:
@@ -25,7 +27,7 @@ def is_backend_running() -> bool:
 
 class FrontendHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(FRONTEND_DIR), **kwargs)
+        super().__init__(*args, directory=str(SERVE_DIR), **kwargs)
 
     def log_message(self, format, *args):
         # Suppress routine static asset access logs to keep terminal clean

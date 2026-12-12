@@ -49,10 +49,6 @@ class MemoryManager:
             db.add(conv)
             db.commit()
             db.refresh(conv)
-        elif user_id is not None and conv.user_id is None:
-            # Associate previously unassigned conversation with the authenticated user
-            conv.user_id = user_id
-            db.commit()
         return cid
 
     def retrieve_memory(self, conversation_id: str, current_query: str, db: Session, user_id: Optional[int] = None) -> MemoryContext:
@@ -194,6 +190,7 @@ class MemoryManager:
                     messages_summarized=len(older_messages),
                     summarizer_input_tokens=result.input_tokens,
                     summarizer_output_tokens=result.output_tokens,
+                    last_latency=result.latency_seconds,
                 )
                 db.add(summary_record)
             else:
@@ -201,8 +198,101 @@ class MemoryManager:
                 summary_record.messages_summarized = len(older_messages)
                 summary_record.summarizer_input_tokens += result.input_tokens
                 summary_record.summarizer_output_tokens += result.output_tokens
+                summary_record.last_latency = result.latency_seconds
                 summary_record.updated_at = datetime.now(timezone.utc)
 
             db.commit()
 
         return result
+
+    def get_memory_analytics(self, conversation_id: str, db: Session) -> Dict:
+        """Compute accurate, non-fabricated memory optimization metrics for a conversation."""
+        from app.metrics.cost_tracker import CostTracker
+
+        all_messages = (
+            db.query(ConversationMessage)
+            .filter(ConversationMessage.conversation_id == conversation_id)
+            .order_by(ConversationMessage.id.asc())
+            .all()
+        )
+        summary_record = (
+            db.query(ConversationSummary)
+            .filter(ConversationSummary.conversation_id == conversation_id)
+            .first()
+        )
+
+        total_messages = len(all_messages)
+        full_history_tokens = (
+            sum(m.token_count or approximate_tokens(m.content) for m in all_messages)
+            if total_messages > 0
+            else None
+        )
+
+        summary_text = summary_record.summary if (summary_record and summary_record.summary) else ""
+        recent_msgs = all_messages[-self.window_size:] if all_messages else []
+
+        compressed_context_tokens = None
+        tokens_saved = None
+        context_reduction_percentage = None
+
+        if total_messages > 0:
+            context_parts = []
+            if summary_text:
+                context_parts.append(f"[Previous Conversation Summary & Key Facts]:\n{summary_text}")
+            if recent_msgs:
+                recent_str = "\n".join(
+                    f"{'User' if m.role == 'user' else 'Assistant'}: {m.content}"
+                    for m in recent_msgs
+                )
+                context_parts.append(f"[Recent Messages]:\n{recent_str}")
+            combined = "\n\n".join(context_parts)
+            compressed_context_tokens = approximate_tokens(combined) if combined else 0
+
+            if full_history_tokens and full_history_tokens > 0:
+                tokens_saved = max(0, full_history_tokens - compressed_context_tokens)
+                context_reduction_percentage = round((tokens_saved / full_history_tokens) * 100.0, 2)
+            else:
+                tokens_saved = 0
+                context_reduction_percentage = None
+
+        summarizer_in = summary_record.summarizer_input_tokens if summary_record else None
+        summarizer_out = summary_record.summarizer_output_tokens if summary_record else None
+        summarizer_cost = None
+        if summary_record and ((summarizer_in or 0) > 0 or (summarizer_out or 0) > 0):
+            tracker = CostTracker()
+            summarizer_cost = round(
+                tracker.calculate_cost(
+                    input_tokens=summarizer_in,
+                    output_tokens=summarizer_out,
+                    model_name=self.settings.SUMMARIZER_MODEL,
+                    provider="groq",
+                ),
+                7,
+            )
+
+        if summary_text:
+            memory_status = "Summarized"
+        elif total_messages > 0:
+            memory_status = "Window Active"
+        else:
+            memory_status = "Empty"
+
+        return {
+            "conversation_id": conversation_id,
+            "total_messages": total_messages,
+            "window_size": self.window_size,
+            "threshold_messages": self.threshold,
+            "full_history_tokens": full_history_tokens,
+            "compressed_context_tokens": compressed_context_tokens,
+            "tokens_saved": tokens_saved,
+            "context_reduction_percentage": context_reduction_percentage,
+            "messages_summarized": summary_record.messages_summarized if summary_record else 0,
+            "summarizer_model": self.settings.SUMMARIZER_MODEL,
+            "summarization_latency": summary_record.last_latency if summary_record else None,
+            "summarizer_input_tokens": summarizer_in,
+            "summarizer_output_tokens": summarizer_out,
+            "summarization_cost": summarizer_cost,
+            "summary": summary_text or None,
+            "summary_updated_at": summary_record.updated_at if summary_record else None,
+            "memory_status": memory_status,
+        }

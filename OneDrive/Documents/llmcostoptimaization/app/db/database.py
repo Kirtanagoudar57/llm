@@ -63,6 +63,22 @@ def init_db():
                     logger.info("Migrating schema: adding 'user_id' column to conversations table...")
                     conn.execute(text("ALTER TABLE conversations ADD COLUMN user_id INTEGER;"))
                     conn.commit()
+                if "last_response_metadata" not in columns:
+                    logger.info("Migrating schema: adding 'last_response_metadata' column to conversations table...")
+                    conn.execute(text("ALTER TABLE conversations ADD COLUMN last_response_metadata TEXT;"))
+                    conn.commit()
+            if "conversation_messages" in inspector.get_table_names():
+                msg_cols = [col["name"] for col in inspector.get_columns("conversation_messages")]
+                if "metadata_json" not in msg_cols:
+                    logger.info("Migrating schema: adding 'metadata_json' column to conversation_messages table...")
+                    conn.execute(text("ALTER TABLE conversation_messages ADD COLUMN metadata_json TEXT;"))
+                    conn.commit()
+            if "conversation_summaries" in inspector.get_table_names():
+                sum_cols = [col["name"] for col in inspector.get_columns("conversation_summaries")]
+                if "last_latency" not in sum_cols:
+                    logger.info("Migrating schema: adding 'last_latency' column to conversation_summaries table...")
+                    conn.execute(text("ALTER TABLE conversation_summaries ADD COLUMN last_latency FLOAT;"))
+                    conn.commit()
 
         logger.info("Database tables initialized successfully.")
     except Exception as e:
